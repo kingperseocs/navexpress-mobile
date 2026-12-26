@@ -3,7 +3,11 @@ import 'package:intl/intl.dart';
 import '../../outbox/domain/outbox_entry.dart';
 import '../../stock/domain/catalog.dart';
 
-/// One product counted, by the unit or by a presentation of it.
+/// What tells a line apart: product, presentation and lot.
+typedef LineKey = (int, int?, int);
+
+/// One product counted, by the unit or by a presentation of it. The same one
+/// with another expiry date is another line, with its own [lot].
 class ReceptionLine {
   const ReceptionLine({
     required this.productId,
@@ -11,6 +15,7 @@ class ReceptionLine {
     required this.quantity,
     required this.scanned,
     this.expiresAt,
+    this.lot = 0,
   });
 
   final int productId;
@@ -25,6 +30,11 @@ class ReceptionLine {
   /// False once any of it was picked or typed by hand.
   final bool scanned;
 
+  /// 0 for the first date of a product, then 1, 2…
+  final int lot;
+
+  LineKey get key => (productId, presentationId, lot);
+
   bool isSame(int productId, int? presentationId) =>
       this.productId == productId && this.presentationId == presentationId;
 
@@ -34,9 +44,24 @@ class ReceptionLine {
     quantity: quantity ?? this.quantity,
     expiresAt: expiresAt ?? this.expiresAt,
     scanned: scanned ?? this.scanned,
+    lot: lot,
   );
 
-  factory ReceptionLine.fromJson(Map<String, dynamic> json) => ReceptionLine(
+  static List<ReceptionLine> listFromJson(List<dynamic> json) {
+    final lines = <ReceptionLine>[];
+    for (final item in json.cast<Map<String, dynamic>>()) {
+      final line = ReceptionLine._fromJson(item, 0);
+      // As sent to the POS they carry no lot: numbered again.
+      final lot =
+          item['lot'] as int? ??
+          lines.where((l) => l.isSame(line.productId, line.presentationId)).length;
+      lines.add(ReceptionLine._fromJson(item, lot));
+    }
+    return lines;
+  }
+
+  factory ReceptionLine._fromJson(Map<String, dynamic> json, int lot) => ReceptionLine(
+    lot: lot,
     productId: json['productId'] as int,
     presentationId: json['presentationId'] as int?,
     quantity: json['quantity'] as int,
@@ -44,8 +69,11 @@ class ReceptionLine {
     scanned: json['captureSource'] == 'scan',
   );
 
-  /// As the POS expects it.
-  Map<String, dynamic> toJson() => {
+  /// To keep it on the phone.
+  Map<String, dynamic> toJson() => {...toPosJson(), 'lot': lot};
+
+  /// As the POS expects it: it refuses anything else.
+  Map<String, dynamic> toPosJson() => {
     'productId': productId,
     'presentationId': presentationId,
     'quantity': quantity,
@@ -87,7 +115,8 @@ class ReceptionDraft {
   bool canAdd(int productId, int? presentationId) =>
       lines.length < maxLines || lines.any((l) => l.isSame(productId, presentationId));
 
-  /// One more of it, moved to the top.
+  /// One more of it, moved to the top. With several dates, it goes to the
+  /// one counted last.
   ReceptionDraft add(int productId, int? presentationId, {required bool scanned}) {
     if (!canAdd(productId, presentationId)) return this;
     final current = lines.where((l) => l.isSame(productId, presentationId)).firstOrNull;
@@ -105,19 +134,62 @@ class ReceptionDraft {
                 scanned: current.scanned && scanned,
               ),
         for (final line in lines)
-          if (!line.isSame(productId, presentationId)) line,
+          if (line != current) line,
+      ],
+    );
+  }
+
+  /// Some of [line] came with another expiry date: one more line of it.
+  ReceptionDraft addLot(ReceptionLine line) {
+    if (lines.length >= maxLines) return this;
+    final same = lines.where((l) => l.isSame(line.productId, line.presentationId));
+    return copyWith(
+      lines: [
+        ReceptionLine(
+          productId: line.productId,
+          presentationId: line.presentationId,
+          quantity: 1,
+          scanned: false,
+          lot: same.fold(-1, (max, l) => l.lot > max ? l.lot : max) + 1,
+        ),
+        ...lines,
+      ],
+    );
+  }
+
+  /// Dates a line; if another of the same product has that date they become
+  /// one.
+  ReceptionDraft setExpiry(LineKey key, String expiresAt) {
+    final line = lines.where((l) => l.key == key).firstOrNull;
+    if (line == null) return this;
+    final twin = lines
+        .where(
+          (l) =>
+              l.key != key &&
+              l.isSame(line.productId, line.presentationId) &&
+              l.expiresAt == expiresAt,
+        )
+        .firstOrNull;
+    final dated = line.copyWith(
+      expiresAt: expiresAt,
+      quantity: (line.quantity + (twin?.quantity ?? 0)).clamp(1, maxQuantity),
+      scanned: line.scanned && (twin?.scanned ?? true),
+    );
+    return copyWith(
+      lines: [
+        for (final l in lines)
+          if (l != twin) l.key == key ? dated : l,
       ],
     );
   }
 
   /// Changes one line, or takes it out when [change] gives null.
-  ReceptionDraft change(ReceptionLine target, ReceptionLine? Function(ReceptionLine) change) =>
-      copyWith(
-        lines: [
-          for (final line in lines)
-            if (line.isSame(target.productId, target.presentationId)) ?change(line) else line,
-        ],
-      );
+  ReceptionDraft change(LineKey key, ReceptionLine? Function(ReceptionLine) change) => copyWith(
+    lines: [
+      for (final line in lines)
+        if (line.key == key) ?change(line) else line,
+    ],
+  );
 }
 
 /// A line with what the catalog knows about it.
@@ -200,7 +272,7 @@ class ReceptionCount {
       'reception': {
         'supplierId': draft.supplierId,
         'note': draft.note.trim(),
-        'lines': [for (final line in draft.lines) line.toJson()],
+        'lines': [for (final line in draft.lines) line.toPosJson()],
       },
     },
     lines: [

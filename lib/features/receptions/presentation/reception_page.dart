@@ -85,16 +85,15 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
     return true;
   }
 
+  static const _full =
+      'Una entrada lleva hasta ${ReceptionDraft.maxLines} líneas. Guarda esta y sigue en otra.';
+
   void _add(int productId, int? presentationId, {required bool scanned}) {
     final draft = _draft;
     if (draft == null) return;
     if (!draft.canAdd(productId, presentationId)) {
       ref.read(scanFeedbackProvider).failed();
-      _tell(
-        'Una entrada lleva hasta ${ReceptionDraft.maxLines} productos. '
-        'Guarda esta y sigue en otra.',
-      );
-      return;
+      return _tell(_full);
     }
     if (scanned) ref.read(scanFeedbackProvider).succeeded();
     setState(() => _unknown = null);
@@ -117,7 +116,9 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
 
   Future<void> _setQuantity(ReceptionLine line, int quantity) async {
     if (quantity >= 1) {
-      return _update((d) => d.change(line, (l) => l.copyWith(quantity: quantity, scanned: false)));
+      return _update(
+        (d) => d.change(line.key, (l) => l.copyWith(quantity: quantity, scanned: false)),
+      );
     }
     await _remove(line);
   }
@@ -125,9 +126,9 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
   Future<void> _remove(ReceptionLine line) async {
     final before = _draft?.lines;
     if (before == null) return;
-    final at = before.indexWhere((l) => l.isSame(line.productId, line.presentationId));
+    final at = before.indexWhere((l) => l.key == line.key);
     if (at < 0) return;
-    await _update((d) => d.change(line, (_) => null));
+    await _update((d) => d.change(line.key, (_) => null));
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -139,7 +140,7 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
             label: 'Deshacer',
             onPressed: () => unawaited(
               _update(
-                (d) => d.lines.any((l) => l.isSame(line.productId, line.presentationId))
+                (d) => d.lines.any((l) => l.key == line.key)
                     ? d
                     : d.copyWith(
                         lines: [...d.lines]..insert(at.clamp(0, d.lines.length), before[at]),
@@ -179,11 +180,22 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
       ),
     );
     if (picked == null || !mounted) return;
-    await _update(
-      (d) =>
-          d.change(line, (l) => l.copyWith(expiresAt: picked.toIso8601String().substring(0, 10))),
-    );
+    await _update((d) => d.setExpiry(line.key, picked.toIso8601String().substring(0, 10)));
     if (mounted && picked.isBefore(now)) _tell('Ojo: esa fecha ya pasó.');
+  }
+
+  /// Part of it came with another date: a line of its own, dated at once.
+  Future<void> _addLot(ReceptionLine line) async {
+    if ((_draft?.lines.length ?? 0) >= ReceptionDraft.maxLines) return _tell(_full);
+    ReceptionLine? added;
+    await _update((d) {
+      final changed = d.addLot(line);
+      added = changed.lines.first;
+      return changed;
+    });
+    if (!mounted) return;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (added case final added?) await _pickExpiry(added);
   }
 
   void _review(ReceptionCount count) {
@@ -262,7 +274,7 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
                         ),
                       for (final (i, line) in count.lines.indexed)
                         Padding(
-                          key: ValueKey((line.line.productId, line.line.presentationId)),
+                          key: ValueKey(line.line.key),
                           padding: const EdgeInsets.only(bottom: 10),
                           child: ReceptionLineCard(
                             line: line,
@@ -271,6 +283,7 @@ class _ReceptionPageState extends ConsumerState<ReceptionPage> {
                             onQuantity: (quantity) => _setQuantity(line.line, quantity),
                             onTypeQuantity: () => _typeQuantity(line.line),
                             onExpiry: () => _pickExpiry(line.line),
+                            onAddLot: () => _addLot(line.line),
                             onRemove: () => _remove(line.line),
                           ),
                         ),

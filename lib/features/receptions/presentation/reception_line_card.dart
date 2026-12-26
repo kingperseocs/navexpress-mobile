@@ -16,6 +16,7 @@ class ReceptionLineCard extends StatelessWidget {
     required this.onQuantity,
     required this.onTypeQuantity,
     required this.onExpiry,
+    required this.onAddLot,
     required this.onRemove,
   });
 
@@ -27,6 +28,9 @@ class ReceptionLineCard extends StatelessWidget {
   final ValueChanged<int> onQuantity;
   final VoidCallback onTypeQuantity;
   final VoidCallback onExpiry;
+
+  /// Some of it came with another expiry date.
+  final VoidCallback onAddLot;
   final VoidCallback onRemove;
 
   @override
@@ -134,6 +138,15 @@ class ReceptionLineCard extends StatelessWidget {
               ),
             ],
           ),
+          if (product.tracksExpiry && line.line.expiresAt != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: onAddLot,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('También llegó con otra fecha'),
+              ),
+            ),
         ],
       ),
     );

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:navexpress_mobile/features/auth/domain/app_user.dart';
 import 'package:navexpress_mobile/features/outbox/data/outbox_repository.dart';
 import 'package:navexpress_mobile/features/outbox/domain/outbox_entry.dart';
+import 'package:navexpress_mobile/features/receptions/domain/reception.dart';
 import 'package:navexpress_mobile/features/stock/data/catalog_repository.dart';
 
 import 'support/fake_pos.dart';
@@ -189,6 +190,68 @@ void main() {
     final body = pos.requestsTo('/receptions').single.data as Map<String, dynamic>;
     final today = DateTime.now().toIso8601String().substring(0, 10);
     expect(((body['reception'] as Map)['lines'] as List).single['expiresAt'], today);
+  });
+
+  testWidgets('one product with two expiry dates goes as two lots', (tester) async {
+    pos.answers['/stock'] = (
+      200,
+      stockJson([productJson(1, 'Leche Gloria', barcode: _unit, tracksExpiry: true)]),
+    );
+    final now = DateTime.now();
+    String next(int day) =>
+        DateTime(now.year, now.month + 1, day).toIso8601String().substring(0, 10);
+    Future<void> pickDay(int day) async {
+      await tap(
+        tester,
+        find.byWidgetPredicate(
+          (w) =>
+              w is IconButton &&
+              (w.tooltip ?? '').toLowerCase().contains(RegExp('siguiente|próximo')),
+        ),
+      );
+      await tap(tester, find.text('$day'));
+      await tap(tester, find.widgetWithText(TextButton, 'Aceptar'));
+    }
+
+    await open(tester);
+    await tap(tester, find.text('Entrada'));
+    await tap(tester, find.text('Backus'));
+    await scan(tester, _unit);
+    await tap(tester, find.text('Vencimiento'));
+    await pickDay(10);
+    await tap(tester, find.text('También llegó con otra fecha'));
+    await pickDay(20);
+    // Reads go to the date counted last.
+    await pumpFor(tester, const Duration(seconds: 2));
+    await scan(tester, _unit);
+    expect(find.text('3 und'), findsWidgets);
+    expect(find.text('1 producto'), findsOneWidget);
+
+    await save(tester);
+    final body = pos.requestsTo('/receptions').single.data as Map<String, dynamic>;
+    final lines = ((body['reception'] as Map)['lines'] as List).cast<Map<String, dynamic>>();
+    expect(
+      [for (final l in lines) (l['quantity'], l['expiresAt'])],
+      [(2, next(20)), (1, next(10))],
+    );
+    expect(lines.first.containsKey('lot'), isFalse, reason: 'the POS refuses unknown fields');
+  });
+
+  test('lots with the same date become one, and survive being corrected', () {
+    const line = ReceptionLine(productId: 1, presentationId: null, quantity: 4, scanned: true);
+    var draft = ReceptionDraft(
+      id: 'a',
+      supplierId: 1,
+      startedAt: DateTime(2026),
+      lines: [line],
+    ).setExpiry(line.key, '2027-01-10');
+    draft = draft.addLot(line);
+    draft = draft.setExpiry(draft.lines.first.key, '2027-02-20');
+    final again = ReceptionLine.listFromJson([for (final l in draft.lines) l.toPosJson()]);
+    expect(again.map((l) => l.key).toSet(), hasLength(2));
+
+    final merged = draft.setExpiry(draft.lines.first.key, '2027-01-10');
+    expect(merged.lines.single.quantity, 5);
   });
 
   testWidgets('types a large count, removes with undo, and picks by hand', (tester) async {

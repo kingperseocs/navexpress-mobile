@@ -81,7 +81,7 @@ class ReceptionRepository {
         supplierId: reception['supplierId'] as int,
         startedAt: entry.createdAt,
         note: reception['note'] as String,
-        lines: _lines(reception['lines'] as List<dynamic>),
+        lines: ReceptionLine.listFromJson(reception['lines'] as List<dynamic>),
       ),
     );
     return true;
@@ -109,12 +109,8 @@ class ReceptionRepository {
     supplierId: row.supplierId,
     startedAt: row.startedAt,
     note: row.note,
-    lines: _lines(jsonDecode(row.lines) as List<dynamic>),
+    lines: ReceptionLine.listFromJson(jsonDecode(row.lines) as List<dynamic>),
   );
-
-  static List<ReceptionLine> _lines(List<dynamic> json) => [
-    for (final line in json) ReceptionLine.fromJson(line as Map<String, dynamic>),
-  ];
 
   static String _encode(List<ReceptionLine> lines) =>
       jsonEncode([for (final line in lines) line.toJson()]);
